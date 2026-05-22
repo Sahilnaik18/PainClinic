@@ -55,24 +55,26 @@ async function main() {
   for (let dayOffset = 0; dayOffset < 7; dayOffset += 1) {
     const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() + dayOffset);
     for (const time of ['08:00', '09:00', '10:00', '11:00', '12:00', '13:00']) {
-      await prisma.appointmentSlot.upsert({
+      const existingSlot = await prisma.appointmentSlot.findFirst({
         where: {
-          date_time_service: {
-            date,
-            time,
-            service: null,
-          },
-        },
-        update: {},
-        create: {
           date,
           time,
-          capacity: 2,
-          isActive: true,
           service: null,
-          notes: 'Seeded default slot',
         },
       });
+
+      if (!existingSlot) {
+        await prisma.appointmentSlot.create({
+          data: {
+            date,
+            time,
+            capacity: 2,
+            isActive: true,
+            service: null,
+            notes: 'Seeded default slot',
+          },
+        });
+      }
     }
   }
 

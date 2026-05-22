@@ -1,0 +1,151 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  RECEPTIONIST
+}
+
+enum AppointmentStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  RESCHEDULED
+  COMPLETED
+  CANCELLED
+}
+
+enum AppointmentSource {
+  ONLINE
+  OFFLINE
+}
+
+enum FollowUpStatus {
+  PENDING
+  DONE
+  MISSED
+  CANCELLED
+}
+
+model User {
+  id        String     @id @default(cuid())
+  name      String
+  email     String     @unique
+  password  String
+  role      Role       @default(RECEPTIONIST)
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  auditLogs AuditLog[]
+}
+
+model ClinicSetting {
+  id               String   @id @default("default")
+  sundayClosed     Boolean  @default(true)
+  openingTime      String   @default("08:00")
+  closingTime      String   @default("14:00")
+  weeklyClosedDays Json?
+  recurringBreaks  Json?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+model Appointment {
+  id              String             @id @default(cuid())
+  patientId       String?
+  patient         Patient?           @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  fullName        String
+  age             Int
+  phone           String
+  email           String?
+  service         String
+  preferredDate   DateTime
+  preferredTime   String
+  complaint       String?
+  status          AppointmentStatus  @default(PENDING)
+  source          AppointmentSource  @default(ONLINE)
+  adminNote       String?
+  rescheduledDate DateTime?
+  rescheduledTime String?
+  rejectionReason String?
+  slotId          String?
+  slot            AppointmentSlot?   @relation(fields: [slotId], references: [id], onDelete: SetNull)
+  reminderSentAt  DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  followUps       FollowUp[]
+}
+
+model AppointmentSlot {
+  id           String        @id @default(cuid())
+  date         DateTime
+  time         String
+  service      String?
+  capacity     Int           @default(1)
+  isActive     Boolean       @default(true)
+  notes        String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  appointments Appointment[]
+
+  @@unique([date, time, service])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  action     String
+  entityType String
+  entityId   String
+  details    Json?
+  userId     String?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt  DateTime @default(now())
+}
+
+model Patient {
+  id           String        @id @default(cuid())
+  fullName     String
+  phone        String        @unique
+  email        String?
+  age          Int?
+  notes        String?
+  lastVisitAt  DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  appointments Appointment[]
+  followUps    FollowUp[]
+}
+
+model FollowUp {
+  id             String         @id @default(cuid())
+  patientId      String
+  patient        Patient        @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  appointmentId  String?
+  appointment    Appointment?   @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+  title          String
+  notes          String?
+  followUpDate   DateTime
+  status         FollowUpStatus @default(PENDING)
+  reminderSentAt DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+}
+
+model HolidayBlock {
+  id         String   @id @default(cuid())
+  date       DateTime
+  title      String
+  notes      String?
+  isFullDay  Boolean  @default(true)
+  startTime  String?
+  endTime    String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([date, title, startTime, endTime])
+}

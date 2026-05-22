@@ -1,0 +1,72 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color: #0f172a;
+  background: #f8fafc;
+  font-family: 'Manrope', sans-serif;
+  scroll-behavior: smooth;
+}
+
+body {
+  @apply bg-brand-background text-brand-dark antialiased;
+}
+
+#root {
+  @apply min-h-screen;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #94a3b8 transparent;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(#93c5fd, #4ade80);
+  border-radius: 9999px;
+}
+
+.glass-card {
+  @apply border border-white/60 bg-white/80 backdrop-blur-xl shadow-glass;
+}
+
+.brand-surface {
+  @apply border border-white/70 bg-white/90 backdrop-blur-xl shadow-soft;
+}
+
+.section-shell {
+  @apply mx-auto max-w-7xl px-4 sm:px-6 lg:px-8;
+}
+
+.section-gap {
+  @apply py-16 sm:py-20 lg:py-24;
+}
+
+.input-base {
+  @apply w-full rounded-2xl border border-brand-border bg-white px-4 py-3 text-sm text-brand-dark outline-none transition focus:border-brand-primary focus:ring-4 focus:ring-blue-100;
+}
+
+.btn-primary {
+  @apply inline-flex items-center justify-center gap-2 rounded-full bg-brand-primary px-6 py-3 text-sm font-semibold text-white shadow-soft transition hover:-translate-y-0.5 hover:bg-blue-700;
+}
+
+.btn-secondary {
+  @apply inline-flex items-center justify-center gap-2 rounded-full border border-brand-border bg-white px-6 py-3 text-sm font-semibold text-brand-dark transition hover:-translate-y-0.5 hover:border-brand-primary hover:text-brand-primary;
+}
+
+.eyebrow-chip {
+  @apply inline-flex rounded-full border border-blue-100 bg-white/80 px-4 py-2 text-sm font-semibold text-brand-primary backdrop-blur;
+}
+
+.status-badge {
+  @apply inline-flex rounded-full px-3 py-1 text-xs font-semibold;
+}

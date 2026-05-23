@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { authApi } from '../services/api';
+import { authApi, authTokenStorage } from '../services/api';
 
 const AuthContext = createContext(null);
 
@@ -13,6 +13,7 @@ export const AuthProvider = ({ children }) => {
         const { data } = await authApi.me();
         setUser(data.user);
       } catch (error) {
+        authTokenStorage.clear();
         setUser(null);
       } finally {
         setBootstrapping(false);
@@ -28,6 +29,9 @@ export const AuthProvider = ({ children }) => {
       isAuthenticated: Boolean(user),
       bootstrapping,
       login: (payload) => {
+        if (payload.token) {
+          authTokenStorage.set(payload.token);
+        }
         setUser(payload.user);
       },
       logout: async () => {
@@ -36,6 +40,7 @@ export const AuthProvider = ({ children }) => {
         } catch (error) {
           // Ignore logout transport errors and clear local auth state anyway.
         }
+        authTokenStorage.clear();
         setUser(null);
       },
     }),

@@ -1,10 +1,23 @@
 import axios from 'axios';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api';
+const AUTH_STORAGE_KEY = 'painClinicAuthToken';
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
   withCredentials: true,
+});
+
+api.interceptors.request.use((config) => {
+  if (typeof window !== 'undefined') {
+    const token = window.localStorage.getItem(AUTH_STORAGE_KEY);
+    if (token) {
+      config.headers = config.headers || {};
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+  }
+
+  return config;
 });
 
 export const authApi = {
@@ -51,3 +64,17 @@ export const adminApi = {
 
 export const buildWhatsAppLink = (phone, text) =>
   `https://wa.me/${phone.replace(/\D/g, '')}?text=${encodeURIComponent(text)}`;
+
+export const authTokenStorage = {
+  get: () => (typeof window !== 'undefined' ? window.localStorage.getItem(AUTH_STORAGE_KEY) : null),
+  set: (token) => {
+    if (typeof window !== 'undefined' && token) {
+      window.localStorage.setItem(AUTH_STORAGE_KEY, token);
+    }
+  },
+  clear: () => {
+    if (typeof window !== 'undefined') {
+      window.localStorage.removeItem(AUTH_STORAGE_KEY);
+    }
+  },
+};

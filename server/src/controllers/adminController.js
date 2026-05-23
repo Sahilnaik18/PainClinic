@@ -1,10 +1,13 @@
 import prismaPkg from '@prisma/client';
 import { prisma } from '../utils/prisma.js';
 import {
+  appointmentMoveSchema,
   appointmentQuerySchema,
+  clinicSettingsSchema,
   followUpSchema,
   holidaySchema,
   offlineAppointmentSchema,
+  patientNotesSchema,
   patientQuerySchema,
   rejectionSchema,
   rescheduleSchema,
@@ -18,7 +21,7 @@ import { getAvailabilityBlocksForDate, isSlotBlockedByHoliday } from '../service
 import { upsertPatientFromAppointment } from '../services/patientService.js';
 import { runDueReminders } from '../services/reminderService.js';
 import { getClinicSettings, updateClinicSettings } from '../services/settingsService.js';
-import { clinicSettingsSchema } from '../utils/validation.js';
+import { logAppointmentActivity } from '../services/appointmentActivityService.js';
 
 const { AppointmentStatus } = prismaPkg;
 
@@ -29,6 +32,30 @@ const blockedStatuses = {
 const appointmentInclude = {
   slot: true,
   patient: true,
+  followUps: {
+    orderBy: { followUpDate: 'asc' },
+  },
+  activities: {
+    include: {
+      user: {
+        select: {
+          name: true,
+          email: true,
+          role: true,
+        },
+      },
+    },
+    orderBy: { createdAt: 'desc' },
+  },
+};
+
+const patientInclude = {
+  appointments: {
+    include: {
+      slot: true,
+    },
+    orderBy: [{ preferredDate: 'desc' }, { preferredTime: 'desc' }],
+  },
   followUps: {
     orderBy: { followUpDate: 'asc' },
   },
@@ -80,24 +107,46 @@ const notifyPatient = async ({ appointment, message, subject }) => {
   return { whatsappLink: whatsapp.link, emailStatus: email.status };
 };
 
-export const getAppointments = async (req, res) => {
-  const parsed = appointmentQuerySchema.safeParse(req.query);
-  if (!parsed.success) {
-    return res.status(400).json({ message: parsed.error.issues[0].message });
+const getRangeFromPreset = (preset, fallbackDate) => {
+  const today = startOfDay(fallbackDate || new Date());
+  if (preset === 'today') {
+    return { gte: today, lt: endOfDay(today) };
   }
+  if (preset === 'tomorrow') {
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    return { gte: tomorrow, lt: endOfDay(tomorrow) };
+  }
+  if (preset === 'week') {
+    const weekEnd = new Date(today);
+    weekEnd.setDate(weekEnd.getDate() + 7);
+    return { gte: today, lt: weekEnd };
+  }
+  return null;
+};
 
-  const { page, pageSize, status, date, search, source } = parsed.data;
-  const where = {
+const buildAppointmentWhere = ({ status, date, search, source, phone, service, preset, dateFrom, dateTo }) => {
+  const explicitDateRange = preset ? getRangeFromPreset(preset) : null;
+  const dateRange =
+    explicitDateRange ||
+    (date
+      ? {
+          gte: startOfDay(date),
+          lt: endOfDay(date),
+        }
+      : dateFrom || dateTo
+        ? {
+            ...(dateFrom ? { gte: startOfDay(dateFrom) } : {}),
+            ...(dateTo ? { lt: endOfDay(dateTo) } : {}),
+          }
+        : undefined);
+
+  return {
     ...(status ? { status } : {}),
     ...(source ? { source } : {}),
-    ...(date
-      ? {
-          preferredDate: {
-            gte: startOfDay(date),
-            lt: endOfDay(date),
-          },
-        }
-      : {}),
+    ...(service ? { service: { contains: service, mode: 'insensitive' } } : {}),
+    ...(phone ? { phone: { contains: phone } } : {}),
+    ...(dateRange ? { preferredDate: dateRange } : {}),
     ...(search
       ? {
           OR: [
@@ -108,6 +157,47 @@ export const getAppointments = async (req, res) => {
         }
       : {}),
   };
+};
+
+const serializeAppointmentForCalendar = (appointment) => ({
+  id: appointment.id,
+  patientId: appointment.patientId,
+  fullName: appointment.fullName,
+  phone: appointment.phone,
+  service: appointment.service,
+  preferredDate: appointment.preferredDate,
+  preferredTime: appointment.preferredTime,
+  status: appointment.status,
+  source: appointment.source,
+  complaint: appointment.complaint,
+});
+
+const getPatientSummary = (patient) => {
+  const totalVisits = patient.appointments.length;
+  const activeCases = patient.appointments.filter((item) =>
+    ['PENDING', 'ACCEPTED', 'RESCHEDULED'].includes(item.status)
+  ).length;
+  const completedCases = patient.appointments.filter((item) => item.status === 'COMPLETED').length;
+
+  return {
+    ...patient,
+    painAreas: Array.isArray(patient.painAreas) ? patient.painAreas : [],
+    metrics: {
+      totalVisits,
+      activeCases,
+      completedCases,
+    },
+  };
+};
+
+export const getAppointments = async (req, res) => {
+  const parsed = appointmentQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    return res.status(400).json({ message: parsed.error.issues[0].message });
+  }
+
+  const { page, pageSize, ...rest } = parsed.data;
+  const where = buildAppointmentWhere(rest);
 
   const [appointments, total] = await Promise.all([
     prisma.appointment.findMany({
@@ -126,19 +216,24 @@ export const getAppointments = async (req, res) => {
       page,
       pageSize,
       total,
-      totalPages: Math.ceil(total / pageSize),
+      totalPages: Math.max(Math.ceil(total / pageSize), 1),
     },
   });
 };
 
+export const getAppointmentDetails = async (req, res) => {
+  const appointment = await getAppointmentOr404(req.params.id, res);
+  if (!appointment) return;
+
+  res.json({ appointment });
+};
+
 export const getTodayAppointments = async (req, res) => {
-  const start = startOfDay(new Date());
-  const end = endOfDay(new Date());
   const appointments = await prisma.appointment.findMany({
     where: {
       preferredDate: {
-        gte: start,
-        lt: end,
+        gte: startOfDay(new Date()),
+        lt: endOfDay(new Date()),
       },
     },
     include: appointmentInclude,
@@ -211,13 +306,22 @@ export const createOfflineAppointment = async (req, res) => {
     include: appointmentInclude,
   });
 
-  await logAudit({
-    userId: req.user.id,
-    action: 'CREATE_OFFLINE_APPOINTMENT',
-    entityType: 'APPOINTMENT',
-    entityId: appointment.id,
-    details: { source: appointment.source, status: appointment.status },
-  });
+  await Promise.all([
+    logAudit({
+      userId: req.user.id,
+      action: 'CREATE_OFFLINE_APPOINTMENT',
+      entityType: 'APPOINTMENT',
+      entityId: appointment.id,
+      details: { source: appointment.source, status: appointment.status },
+    }),
+    logAppointmentActivity({
+      appointmentId: appointment.id,
+      userId: req.user.id,
+      action: 'CREATED_OFFLINE',
+      label: 'Offline appointment created',
+      message: `Offline appointment added for ${appointment.fullName} at ${appointment.preferredTime}.`,
+    }),
+  ]);
 
   res.status(201).json({ appointment });
 };
@@ -239,13 +343,22 @@ export const acceptAppointment = async (req, res) => {
     subject: 'Appointment Confirmed | Spine Clinic Physiotherapy',
   });
 
-  await logAudit({
-    userId: req.user.id,
-    action: 'ACCEPT_APPOINTMENT',
-    entityType: 'APPOINTMENT',
-    entityId: updated.id,
-    details: { status: updated.status },
-  });
+  await Promise.all([
+    logAudit({
+      userId: req.user.id,
+      action: 'ACCEPT_APPOINTMENT',
+      entityType: 'APPOINTMENT',
+      entityId: updated.id,
+      details: { status: updated.status },
+    }),
+    logAppointmentActivity({
+      appointmentId: updated.id,
+      userId: req.user.id,
+      action: 'ACCEPTED',
+      label: 'Appointment accepted',
+      message: `Confirmed for ${formatDateString(updated.preferredDate)} at ${updated.preferredTime}.`,
+    }),
+  ]);
 
   res.json({ appointment: updated, ...notify });
 };
@@ -272,13 +385,22 @@ export const rejectAppointment = async (req, res) => {
     subject: 'Appointment Update | Spine Clinic Physiotherapy',
   });
 
-  await logAudit({
-    userId: req.user.id,
-    action: 'REJECT_APPOINTMENT',
-    entityType: 'APPOINTMENT',
-    entityId: updated.id,
-    details: { reason: parsed.data.reason },
-  });
+  await Promise.all([
+    logAudit({
+      userId: req.user.id,
+      action: 'REJECT_APPOINTMENT',
+      entityType: 'APPOINTMENT',
+      entityId: updated.id,
+      details: { reason: parsed.data.reason },
+    }),
+    logAppointmentActivity({
+      appointmentId: updated.id,
+      userId: req.user.id,
+      action: 'REJECTED',
+      label: 'Appointment rejected',
+      message: parsed.data.reason,
+    }),
+  ]);
 
   res.json({ appointment: updated, ...notify });
 };
@@ -300,8 +422,10 @@ export const rescheduleAppointment = async (req, res) => {
     }
   }
 
-  const { allBlocks: holidayBlocks } = await getAvailabilityBlocksForDate(parsed.data.rescheduledDate);
+  const targetDate = selectedSlot ? selectedSlot.date : parsed.data.rescheduledDate;
   const targetTime = selectedSlot ? selectedSlot.time : parsed.data.rescheduledTime;
+  const { allBlocks: holidayBlocks } = await getAvailabilityBlocksForDate(targetDate);
+
   if (isSlotBlockedByHoliday(holidayBlocks, targetTime)) {
     return res.status(409).json({ message: 'Rescheduled time falls within a holiday or blocked clinic time.' });
   }
@@ -311,11 +435,11 @@ export const rescheduleAppointment = async (req, res) => {
     data: {
       status: AppointmentStatus.RESCHEDULED,
       rescheduledDate: selectedSlot ? selectedSlot.date : new Date(parsed.data.rescheduledDate),
-      rescheduledTime: selectedSlot ? selectedSlot.time : parsed.data.rescheduledTime,
+      rescheduledTime: targetTime,
       preferredDate: selectedSlot ? selectedSlot.date : new Date(parsed.data.rescheduledDate),
-      preferredTime: selectedSlot ? selectedSlot.time : parsed.data.rescheduledTime,
+      preferredTime: targetTime,
       slotId: selectedSlot?.id || appointment.slotId,
-      adminNote: parsed.data.adminNote,
+      adminNote: parsed.data.adminNote || appointment.adminNote,
       reminderSentAt: null,
     },
     include: appointmentInclude,
@@ -330,15 +454,74 @@ export const rescheduleAppointment = async (req, res) => {
     subject: 'Appointment Rescheduled | Spine Clinic Physiotherapy',
   });
 
-  await logAudit({
-    userId: req.user.id,
-    action: 'RESCHEDULE_APPOINTMENT',
-    entityType: 'APPOINTMENT',
-    entityId: updated.id,
-    details: { slotId: selectedSlot?.id || null, note: parsed.data.adminNote || null },
-  });
+  await Promise.all([
+    logAudit({
+      userId: req.user.id,
+      action: 'RESCHEDULE_APPOINTMENT',
+      entityType: 'APPOINTMENT',
+      entityId: updated.id,
+      details: { slotId: selectedSlot?.id || null, note: parsed.data.adminNote || null },
+    }),
+    logAppointmentActivity({
+      appointmentId: updated.id,
+      userId: req.user.id,
+      action: 'RESCHEDULED',
+      label: 'Appointment rescheduled',
+      message: `Moved to ${formatDateString(updated.preferredDate)} at ${updated.preferredTime}.`,
+      metadata: {
+        note: parsed.data.adminNote || null,
+      },
+    }),
+  ]);
 
   res.json({ appointment: updated, ...notify });
+};
+
+export const moveAppointment = async (req, res) => {
+  const parsed = appointmentMoveSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ message: parsed.error.issues[0].message });
+  }
+
+  const appointment = await getAppointmentOr404(req.params.id, res);
+  if (!appointment) return;
+
+  const { allBlocks } = await getAvailabilityBlocksForDate(parsed.data.targetDate);
+  if (isSlotBlockedByHoliday(allBlocks, parsed.data.targetTime)) {
+    return res.status(409).json({ message: 'Target time falls inside a blocked clinic period.' });
+  }
+
+  const updated = await prisma.appointment.update({
+    where: { id: appointment.id },
+    data: {
+      preferredDate: new Date(parsed.data.targetDate),
+      preferredTime: parsed.data.targetTime,
+      rescheduledDate: new Date(parsed.data.targetDate),
+      rescheduledTime: parsed.data.targetTime,
+      status: AppointmentStatus.RESCHEDULED,
+      reminderSentAt: null,
+    },
+    include: appointmentInclude,
+  });
+
+  await Promise.all([
+    logAudit({
+      userId: req.user.id,
+      action: 'DRAG_RESCHEDULE_APPOINTMENT',
+      entityType: 'APPOINTMENT',
+      entityId: updated.id,
+      details: { date: parsed.data.targetDate, time: parsed.data.targetTime },
+    }),
+    logAppointmentActivity({
+      appointmentId: updated.id,
+      userId: req.user.id,
+      action: 'DRAG_MOVED',
+      label: 'Moved from calendar',
+      message: `Dragged to ${formatDateString(updated.preferredDate)} at ${updated.preferredTime}.`,
+    }),
+  ]);
+
+  res.json({ appointment: updated });
 };
 
 export const completeAppointment = async (req, res) => {
@@ -351,13 +534,22 @@ export const completeAppointment = async (req, res) => {
     include: appointmentInclude,
   });
 
-  await logAudit({
-    userId: req.user.id,
-    action: 'COMPLETE_APPOINTMENT',
-    entityType: 'APPOINTMENT',
-    entityId: updated.id,
-    details: { status: updated.status },
-  });
+  await Promise.all([
+    logAudit({
+      userId: req.user.id,
+      action: 'COMPLETE_APPOINTMENT',
+      entityType: 'APPOINTMENT',
+      entityId: updated.id,
+      details: { status: updated.status },
+    }),
+    logAppointmentActivity({
+      appointmentId: updated.id,
+      userId: req.user.id,
+      action: 'COMPLETED',
+      label: 'Appointment completed',
+      message: `Visit completed for ${updated.fullName}.`,
+    }),
+  ]);
 
   res.json({ appointment: updated });
 };
@@ -382,8 +574,11 @@ export const deleteAppointment = async (req, res) => {
 };
 
 export const getStats = async (req, res) => {
-  const start = startOfDay(new Date());
-  const end = endOfDay(new Date());
+  const today = startOfDay(new Date());
+  const tomorrow = endOfDay(today);
+  const weekEnd = new Date(today);
+  weekEnd.setDate(weekEnd.getDate() + 7);
+  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
 
   const [
     totalAppointments,
@@ -399,13 +594,21 @@ export const getStats = async (req, res) => {
     totalPatients,
     pendingFollowUps,
     holidayBlocks,
+    recentAppointments,
+    upcomingAppointments,
+    overdueFollowUps,
+    unsentFollowUps,
+    todayBlockedSlots,
+    weeklyAppointments,
+    monthlyAppointments,
+    allPatients,
   ] = await Promise.all([
     prisma.appointment.count(),
     prisma.appointment.count({
       where: {
         preferredDate: {
-          gte: start,
-          lt: end,
+          gte: today,
+          lt: tomorrow,
         },
       },
     }),
@@ -423,7 +626,7 @@ export const getStats = async (req, res) => {
     }),
     prisma.appointmentSlot.count({
       where: {
-        date: { gte: start },
+        date: { gte: today },
         isActive: true,
       },
     }),
@@ -431,10 +634,119 @@ export const getStats = async (req, res) => {
     prisma.followUp.count({ where: { status: 'PENDING' } }),
     prisma.holidayBlock.count({
       where: {
-        date: { gte: start },
+        date: { gte: today },
+      },
+    }),
+    prisma.appointment.findMany({
+      where: {
+        preferredDate: {
+          gte: today,
+          lt: weekEnd,
+        },
+      },
+      orderBy: [{ preferredDate: 'asc' }, { preferredTime: 'asc' }],
+    }),
+    prisma.appointment.findMany({
+      where: {
+        preferredDate: {
+          gte: today,
+        },
+        status: {
+          in: ['PENDING', 'ACCEPTED', 'RESCHEDULED'],
+        },
+      },
+      take: 5,
+      orderBy: [{ preferredDate: 'asc' }, { preferredTime: 'asc' }],
+    }),
+    prisma.followUp.findMany({
+      where: {
+        status: 'PENDING',
+        followUpDate: {
+          lt: today,
+        },
+      },
+      include: {
+        patient: true,
+      },
+      orderBy: { followUpDate: 'asc' },
+    }),
+    prisma.followUp.findMany({
+      where: {
+        status: 'PENDING',
+        reminderSentAt: null,
+      },
+      include: {
+        patient: true,
+      },
+      orderBy: { followUpDate: 'asc' },
+      take: 10,
+    }),
+    prisma.holidayBlock.findMany({
+      where: {
+        date: {
+          gte: today,
+          lt: tomorrow,
+        },
+      },
+      orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
+    }),
+    prisma.appointment.findMany({
+      where: {
+        preferredDate: {
+          gte: today,
+          lt: weekEnd,
+        },
+      },
+      orderBy: [{ preferredDate: 'asc' }, { preferredTime: 'asc' }],
+    }),
+    prisma.appointment.findMany({
+      where: {
+        preferredDate: {
+          gte: monthStart,
+        },
+      },
+      orderBy: [{ preferredDate: 'asc' }, { preferredTime: 'asc' }],
+    }),
+    prisma.patient.findMany({
+      include: {
+        appointments: true,
       },
     }),
   ]);
+
+  const dailyMap = {};
+  for (let index = 0; index < 7; index += 1) {
+    const date = new Date(today);
+    date.setDate(today.getDate() + index);
+    dailyMap[date.toISOString().slice(0, 10)] = 0;
+  }
+  weeklyAppointments.forEach((appointment) => {
+    const key = appointment.preferredDate.toISOString().slice(0, 10);
+    if (dailyMap[key] !== undefined) dailyMap[key] += 1;
+  });
+
+  const monthlyMap = {};
+  monthlyAppointments.forEach((appointment) => {
+    const date = new Date(appointment.preferredDate);
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    monthlyMap[key] = (monthlyMap[key] || 0) + 1;
+  });
+
+  const patientSessionSummary = allPatients.reduce(
+    (accumulator, patient) => {
+      const totalVisits = patient.appointments.length;
+      const activeCases = patient.appointments.filter((item) =>
+        ['PENDING', 'ACCEPTED', 'RESCHEDULED'].includes(item.status)
+      ).length;
+      const completedCases = patient.appointments.filter((item) => item.status === 'COMPLETED').length;
+
+      accumulator.totalVisits += totalVisits;
+      accumulator.activeCases += activeCases;
+      accumulator.completedCases += completedCases;
+      return accumulator;
+    },
+    { totalVisits: 0, activeCases: 0, completedCases: 0 }
+  );
 
   res.json({
     totalAppointments,
@@ -450,36 +762,88 @@ export const getStats = async (req, res) => {
     pendingFollowUps,
     holidayBlocks,
     statusBreakdown,
+    charts: {
+      dailyBookings: Object.entries(dailyMap).map(([date, count]) => ({ date, count })),
+      monthlyBookings: Object.entries(monthlyMap).map(([month, count]) => ({ month, count })),
+      statusComparison: [
+        { label: 'Pending', count: pendingAppointments },
+        { label: 'Completed', count: completedAppointments },
+      ],
+      sourceComparison: [
+        { label: 'Online', count: onlineAppointments },
+        { label: 'Offline', count: offlineAppointments },
+      ],
+    },
+    reminders: {
+      todayFollowUps: pendingFollowUps,
+      overdueFollowUps: overdueFollowUps.length,
+      remindersNotSent: unsentFollowUps.length,
+      overdueItems: overdueFollowUps,
+      unsentItems: unsentFollowUps,
+    },
+    upcoming: {
+      nextAppointments: upcomingAppointments,
+      pendingConfirmations: pendingAppointments,
+      overdueFollowUps: overdueFollowUps.length,
+      todayBlockedSlots: todayBlockedSlots.length,
+      blockedItems: todayBlockedSlots,
+    },
+    sessionSummary: patientSessionSummary,
   });
 };
 
 export const getCalendarAppointments = async (req, res) => {
   const baseDate = req.query.date ? new Date(req.query.date) : new Date();
   const start = startOfDay(baseDate);
-  const end = new Date(start.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const end = new Date(start);
+  end.setDate(end.getDate() + 7);
 
-  const appointments = await prisma.appointment.findMany({
-    where: {
-      preferredDate: {
-        gte: start,
-        lt: end,
+  const [appointments, blocks] = await Promise.all([
+    prisma.appointment.findMany({
+      where: {
+        preferredDate: {
+          gte: start,
+          lt: end,
+        },
       },
-    },
-    orderBy: [{ preferredDate: 'asc' }, { preferredTime: 'asc' }],
+      include: {
+        patient: true,
+      },
+      orderBy: [{ preferredDate: 'asc' }, { preferredTime: 'asc' }],
+    }),
+    prisma.holidayBlock.findMany({
+      where: {
+        date: {
+          gte: start,
+          lt: end,
+        },
+      },
+      orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
+    }),
+  ]);
+
+  const grouped = {};
+  appointments.forEach((appointment) => {
+    const key = appointment.preferredDate.toISOString().slice(0, 10);
+    grouped[key] = grouped[key] || [];
+    grouped[key].push(serializeAppointmentForCalendar(appointment));
   });
 
-  const grouped = appointments.reduce((accumulator, appointment) => {
-    const key = appointment.preferredDate.toISOString().slice(0, 10);
-    accumulator[key] = accumulator[key] || [];
-    accumulator[key].push(appointment);
-    return accumulator;
-  }, {});
+  const blockedByDay = {};
+  blocks.forEach((block) => {
+    const key = block.date.toISOString().slice(0, 10);
+    blockedByDay[key] = blockedByDay[key] || [];
+    blockedByDay[key].push(block);
+  });
 
-  res.json({ days: grouped });
+  res.json({ days: grouped, blockedByDay });
 };
 
 export const getSlots = async (req, res) => {
-  const parsed = slotQuerySchema.safeParse({ date: req.query.date || new Date().toISOString().slice(0, 10), service: req.query.service });
+  const parsed = slotQuerySchema.safeParse({
+    date: req.query.date || new Date().toISOString().slice(0, 10),
+    service: req.query.service,
+  });
   if (!parsed.success) {
     return res.status(400).json({ message: parsed.error.issues[0].message });
   }
@@ -586,7 +950,7 @@ export const deleteSlot = async (req, res) => {
 export const getRecentAuditLogs = async (req, res) => {
   const logs = await prisma.auditLog.findMany({
     orderBy: { createdAt: 'desc' },
-    take: 20,
+    take: 40,
     include: {
       user: {
         select: {
@@ -613,44 +977,65 @@ export const getPatients = async (req, res) => {
           OR: [
             { fullName: { contains: parsed.data.search, mode: 'insensitive' } },
             { phone: { contains: parsed.data.search } },
+            { email: { contains: parsed.data.search, mode: 'insensitive' } },
           ],
         }
       : undefined,
     include: {
       appointments: {
         orderBy: { preferredDate: 'desc' },
-        take: 5,
       },
       followUps: {
         orderBy: { followUpDate: 'asc' },
-        take: 5,
       },
     },
     orderBy: { updatedAt: 'desc' },
   });
 
-  res.json({ patients });
+  res.json({ patients: patients.map(getPatientSummary) });
 };
 
 export const getPatientById = async (req, res) => {
   const patient = await prisma.patient.findUnique({
     where: { id: req.params.id },
-    include: {
-      appointments: {
-        include: { slot: true },
-        orderBy: { preferredDate: 'desc' },
-      },
-      followUps: {
-        orderBy: { followUpDate: 'asc' },
-      },
-    },
+    include: patientInclude,
   });
 
   if (!patient) {
     return res.status(404).json({ message: 'Patient not found.' });
   }
 
-  res.json({ patient });
+  res.json({ patient: getPatientSummary(patient) });
+};
+
+export const updatePatientNotes = async (req, res) => {
+  const parsed = patientNotesSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ message: parsed.error.issues[0].message });
+  }
+
+  const patient = await prisma.patient.update({
+    where: { id: req.params.id },
+    data: {
+      notes: parsed.data.notes || null,
+      diagnosisNotes: parsed.data.diagnosisNotes || null,
+      painAreas: parsed.data.painAreas,
+      treatmentPlan: parsed.data.treatmentPlan || null,
+      sessionNotes: parsed.data.sessionNotes || null,
+      precautions: parsed.data.precautions || null,
+    },
+    include: patientInclude,
+  });
+
+  await logAudit({
+    userId: req.user.id,
+    action: 'UPDATE_PATIENT_NOTES',
+    entityType: 'PATIENT',
+    entityId: patient.id,
+    details: { painAreas: parsed.data.painAreas },
+  });
+
+  res.json({ patient: getPatientSummary(patient) });
 };
 
 export const getFollowUps = async (req, res) => {

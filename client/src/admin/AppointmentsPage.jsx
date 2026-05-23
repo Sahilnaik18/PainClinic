@@ -4,10 +4,12 @@ import {
   CircleX,
   Clock3,
   Download,
+  Eye,
   LoaderCircle,
   MessageCircle,
   Phone,
   PlusCircle,
+  Printer,
   RotateCcw,
   Search,
   Trash2,
@@ -15,9 +17,10 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import toast from 'react-hot-toast';
+import PatientDetailDrawer from './PatientDetailDrawer';
 import { adminApi, buildWhatsAppLink } from '../services/api';
 import { clinicInfo, services } from '../utils/constants';
-import { formatDate, statusStyles, toTitleCase } from '../utils/format';
+import { appointmentRowStyles, formatDate, formatTime, statusStyles, toTitleCase } from '../utils/format';
 import { appointmentSchema } from '../utils/validation';
 
 const defaultRescheduleForm = {
@@ -42,11 +45,53 @@ const defaultOfflineForm = {
   adminNote: 'Added by reception/admin as offline patient.',
 };
 
+const presetOptions = [
+  ['all', 'All dates'],
+  ['today', 'Today'],
+  ['tomorrow', 'Tomorrow'],
+  ['week', 'This week'],
+];
+
+const printAppointmentSlip = (appointment) => {
+  const popup = window.open('', '_blank', 'width=720,height=900');
+  if (!popup) return;
+  popup.document.write(`
+    <html>
+      <head><title>Appointment Slip</title></head>
+      <body style="font-family:Arial,sans-serif;padding:32px;color:#0f172a">
+        <h1 style="margin:0 0 8px">${clinicInfo.name}</h1>
+        <p style="margin:0 0 24px">${clinicInfo.location}</p>
+        <h2>Appointment Slip</h2>
+        <p><strong>Patient:</strong> ${appointment.fullName}</p>
+        <p><strong>Phone:</strong> ${appointment.phone}</p>
+        <p><strong>Service:</strong> ${appointment.service}</p>
+        <p><strong>Date:</strong> ${formatDate(appointment.preferredDate)}</p>
+        <p><strong>Time:</strong> ${appointment.preferredTime}</p>
+        <p><strong>Status:</strong> ${toTitleCase(appointment.status)}</p>
+        <p><strong>Source:</strong> ${toTitleCase(appointment.source)}</p>
+        <p><strong>Complaint:</strong> ${appointment.complaint || 'N/A'}</p>
+      </body>
+    </html>
+  `);
+  popup.document.close();
+  popup.focus();
+  popup.print();
+};
+
 const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
   const [appointments, setAppointments] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, pageSize: 10, totalPages: 1 });
   const [loading, setLoading] = useState(true);
-  const [filters, setFilters] = useState({ search: '', status: '', date: '', source: '' });
+  const [filters, setFilters] = useState({
+    search: '',
+    phone: '',
+    status: fixedStatus || '',
+    source: '',
+    service: '',
+    preset: mode === 'today' ? 'today' : mode === 'pending' ? 'all' : 'all',
+    dateFrom: '',
+    dateTo: '',
+  });
   const [rescheduleAppointment, setRescheduleAppointment] = useState(null);
   const [rescheduleForm, setRescheduleForm] = useState(defaultRescheduleForm);
   const [rescheduleMode, setRescheduleMode] = useState('manual');
@@ -56,6 +101,7 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
   const [offlineMode, setOfflineMode] = useState('slot');
   const [slotOptions, setSlotOptions] = useState([]);
   const [slotLoading, setSlotLoading] = useState(false);
+  const [detailTarget, setDetailTarget] = useState(null);
 
   const {
     register,
@@ -73,29 +119,35 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
   const selectedOfflineService = watch('service');
   const selectedOfflineSlotId = watch('slotId');
 
-  const fetchAppointments = async (page = pagination.page) => {
+  const fetchAppointments = async (page = 1, exportMode = false) => {
     try {
-      setLoading(true);
+      if (!exportMode) setLoading(true);
+
       let response;
-      if (mode === 'today') {
-        response = await adminApi.getTodayAppointments();
-        setAppointments(response.data);
-      } else if (mode === 'pending') {
+      if (mode === 'pending') {
         response = await adminApi.getPendingAppointments();
-        setAppointments(response.data);
-      } else if (mode === 'status') {
-        response = await adminApi.getAppointments({ page, pageSize: pagination.pageSize, status: fixedStatus });
-        setAppointments(response.data.appointments || []);
-        setPagination(response.data.pagination);
-      } else {
-        response = await adminApi.getAppointments({ page, pageSize: pagination.pageSize, ...filters });
+        if (!exportMode) setAppointments(response.data);
+        return response.data;
+      }
+
+      const params = {
+        page,
+        pageSize: exportMode ? 200 : pagination.pageSize,
+        ...filters,
+        ...(mode === 'status' ? { status: fixedStatus } : {}),
+        ...(mode === 'today' ? { preset: 'today' } : {}),
+      };
+      response = await adminApi.getAppointments(params);
+      if (!exportMode) {
         setAppointments(response.data.appointments || []);
         setPagination(response.data.pagination);
       }
+      return response.data.appointments || [];
     } catch (error) {
       toast.error(error.response?.data?.message || 'Unable to load appointments.');
+      return [];
     } finally {
-      setLoading(false);
+      if (!exportMode) setLoading(false);
     }
   };
 
@@ -104,11 +156,11 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
   }, [mode, fixedStatus]);
 
   useEffect(() => {
-    if (mode === 'all') {
-      const timeout = setTimeout(() => fetchAppointments(1), 350);
+    if (mode === 'all' || mode === 'status') {
+      const timeout = setTimeout(() => fetchAppointments(1), 250);
       return () => clearTimeout(timeout);
     }
-  }, [filters, mode]);
+  }, [filters, mode, fixedStatus]);
 
   useEffect(() => {
     const loadOfflineSlots = async () => {
@@ -131,9 +183,7 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
       }
     };
 
-    if (offlineModalOpen) {
-      loadOfflineSlots();
-    }
+    if (offlineModalOpen) loadOfflineSlots();
   }, [selectedOfflineDate, selectedOfflineService, offlineModalOpen]);
 
   useEffect(() => {
@@ -165,9 +215,7 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
       }
     };
 
-    if (rescheduleMode === 'slot') {
-      loadRescheduleSlots();
-    }
+    if (rescheduleMode === 'slot') loadRescheduleSlots();
   }, [rescheduleAppointment, rescheduleForm.rescheduledDate, rescheduleAppointment?.service, rescheduleMode]);
 
   useEffect(() => {
@@ -180,8 +228,13 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
 
   const visibleAppointments = useMemo(() => appointments, [appointments]);
 
-  const exportToCsv = () => {
-    const rows = visibleAppointments.map((item) => ({
+  const exportToCsv = async () => {
+    const rows = await fetchAppointments(1, true);
+    if (!rows.length) {
+      toast.error('No appointments found for export.');
+      return;
+    }
+    const csvRows = rows.map((item) => ({
       name: item.fullName,
       phone: item.phone,
       service: item.service,
@@ -189,15 +242,21 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
       time: item.preferredTime,
       source: item.source,
       status: item.status,
+      complaint: item.complaint || '',
     }));
-
-    const header = Object.keys(rows[0] || {}).join(',');
-    const body = rows.map((row) => Object.values(row).join(',')).join('\n');
+    const header = Object.keys(csvRows[0]).join(',');
+    const body = csvRows
+      .map((row) =>
+        Object.values(row)
+          .map((value) => `"${String(value).replace(/"/g, '""')}"`)
+          .join(',')
+      )
+      .join('\n');
     const blob = new Blob([`${header}\n${body}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'appointments.csv';
+    link.download = 'appointments-export.csv';
     link.click();
     URL.revokeObjectURL(url);
   };
@@ -206,7 +265,7 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
     try {
       await callback();
       toast.success(successMessage);
-      fetchAppointments();
+      fetchAppointments(pagination.page);
     } catch (error) {
       toast.error(error.response?.data?.message || 'Action failed.');
     }
@@ -221,7 +280,6 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
   const handleReject = (appointment) => {
     const reason = window.prompt('Enter rejection reason');
     if (!reason) return;
-
     runAction(async () => {
       const { data } = await adminApi.rejectAppointment(appointment.id, { reason });
       window.open(data.whatsappLink, '_blank', 'noopener,noreferrer');
@@ -234,9 +292,7 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
     }, 'Appointment marked as completed.');
 
   const handleDelete = (appointment) => {
-    const confirmed = window.confirm(`Delete appointment for ${appointment.fullName}?`);
-    if (!confirmed) return;
-
+    if (!window.confirm(`Delete appointment for ${appointment.fullName}?`)) return;
     runAction(async () => {
       await adminApi.deleteAppointment(appointment.id);
     }, 'Appointment deleted.');
@@ -244,24 +300,20 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
 
   const submitReschedule = async () => {
     if (!rescheduleAppointment) return;
-
     if (rescheduleMode === 'slot' && !rescheduleForm.slotId) {
       toast.error('Please choose a live slot for rescheduling.');
       return;
     }
-
     if (rescheduleMode === 'manual' && !rescheduleForm.rescheduledTime) {
       toast.error('Please enter a manual time for rescheduling.');
       return;
     }
 
     runAction(async () => {
-      const payload = {
+      const { data } = await adminApi.rescheduleAppointment(rescheduleAppointment.id, {
         ...rescheduleForm,
         slotId: rescheduleMode === 'slot' ? rescheduleForm.slotId || undefined : undefined,
-        rescheduledTime: rescheduleMode === 'slot' ? rescheduleForm.rescheduledTime : rescheduleForm.rescheduledTime,
-      };
-      const { data } = await adminApi.rescheduleAppointment(rescheduleAppointment.id, payload);
+      });
       window.open(data.whatsappLink, '_blank', 'noopener,noreferrer');
       setRescheduleAppointment(null);
       setRescheduleForm(defaultRescheduleForm);
@@ -275,7 +327,6 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
         toast.error('Please choose a live slot for the offline patient.');
         return;
       }
-
       if (offlineMode === 'manual' && !values.preferredTime) {
         toast.error('Please enter a manual appointment time for the offline patient.');
         return;
@@ -284,7 +335,6 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
       await adminApi.createOfflineAppointment({
         ...values,
         slotId: offlineMode === 'slot' ? values.slotId || undefined : undefined,
-        preferredTime: offlineMode === 'slot' ? values.preferredTime : values.preferredTime,
         source: 'OFFLINE',
         status: 'ACCEPTED',
       });
@@ -293,7 +343,7 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
       setSlotOptions([]);
       setOfflineMode('slot');
       reset(defaultOfflineForm);
-      fetchAppointments();
+      fetchAppointments(1);
     } catch (error) {
       toast.error(error.response?.data?.message || 'Unable to create offline appointment.');
     }
@@ -308,12 +358,64 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
           ? `${toTitleCase(fixedStatus)} Appointments`
           : 'Appointment Management';
 
+  const renderActions = (appointment) => (
+    <div className="flex flex-wrap gap-2">
+      <button type="button" onClick={() => setDetailTarget({ appointmentId: appointment.id, patientId: appointment.patientId })} className="rounded-full bg-slate-100 p-2 text-slate-700" title="View profile">
+        <Eye size={16} />
+      </button>
+      <button type="button" onClick={() => handleAccept(appointment)} className="rounded-full bg-blue-100 p-2 text-blue-700" title="Accept">
+        <Check size={16} />
+      </button>
+      <button type="button" onClick={() => handleReject(appointment)} className="rounded-full bg-red-100 p-2 text-red-700" title="Reject">
+        <CircleX size={16} />
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          setRescheduleAppointment(appointment);
+          setRescheduleMode('manual');
+          setRescheduleForm({
+            rescheduledDate: appointment.preferredDate.slice(0, 10),
+            rescheduledTime: appointment.preferredTime,
+            adminNote: appointment.adminNote || '',
+            slotId: '',
+          });
+        }}
+        className="rounded-full bg-purple-100 p-2 text-purple-700"
+        title="Reschedule"
+      >
+        <RotateCcw size={16} />
+      </button>
+      <button type="button" onClick={() => handleComplete(appointment)} className="rounded-full bg-emerald-100 p-2 text-emerald-700" title="Complete">
+        <Check size={16} />
+      </button>
+      <a
+        href={buildWhatsAppLink(appointment.phone, `Hello ${appointment.fullName}, this is ${clinicInfo.name}. We are reaching out regarding your appointment request.`)}
+        target="_blank"
+        rel="noreferrer"
+        className="rounded-full bg-green-100 p-2 text-green-700"
+        title="WhatsApp patient"
+      >
+        <MessageCircle size={16} />
+      </a>
+      <a href={`tel:${appointment.phone}`} className="rounded-full bg-slate-100 p-2 text-slate-700" title="Call patient">
+        <Phone size={16} />
+      </a>
+      <button type="button" onClick={() => printAppointmentSlip(appointment)} className="rounded-full bg-slate-100 p-2 text-slate-700" title="Print slip">
+        <Printer size={16} />
+      </button>
+      <button type="button" onClick={() => handleDelete(appointment)} className="rounded-full bg-slate-100 p-2 text-slate-700" title="Delete appointment">
+        <Trash2 size={16} />
+      </button>
+    </div>
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-3xl font-bold text-brand-dark">{title}</h2>
-          <p className="mt-2 text-sm text-brand-light">Search, filter, update status, or add offline patients directly from reception.</p>
+          <p className="mt-2 text-sm text-brand-light">Search by phone fast, filter smarter, and open full patient detail from any appointment.</p>
         </div>
         <div className="flex flex-wrap gap-3">
           <button
@@ -330,22 +432,18 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
           </button>
           <button type="button" onClick={exportToCsv} className="btn-primary">
             <Download size={18} />
-            Export CSV
+            Export
           </button>
         </div>
       </div>
 
-      {mode === 'all' ? (
-        <div className="grid gap-4 rounded-[28px] bg-white p-5 shadow-soft md:grid-cols-5">
-          <label className="relative md:col-span-2">
+      {mode === 'all' || mode === 'status' ? (
+        <div className="grid gap-4 rounded-[28px] bg-white p-5 shadow-soft md:grid-cols-2 xl:grid-cols-4">
+          <label className="relative">
             <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-            <input
-              className="input-base pl-11"
-              placeholder="Search by patient, phone, or service"
-              value={filters.search}
-              onChange={(event) => setFilters((state) => ({ ...state, search: event.target.value }))}
-            />
+            <input className="input-base pl-11" placeholder="Search patient, phone, or service" value={filters.search} onChange={(event) => setFilters((state) => ({ ...state, search: event.target.value }))} />
           </label>
+          <input className="input-base" placeholder="Fast phone search" value={filters.phone} onChange={(event) => setFilters((state) => ({ ...state, phone: event.target.value }))} />
           <select className="input-base" value={filters.status} onChange={(event) => setFilters((state) => ({ ...state, status: event.target.value }))}>
             <option value="">All statuses</option>
             {['PENDING', 'ACCEPTED', 'REJECTED', 'RESCHEDULED', 'COMPLETED', 'CANCELLED'].map((status) => (
@@ -359,7 +457,23 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
             <option value="ONLINE">Online</option>
             <option value="OFFLINE">Offline</option>
           </select>
-          <input type="date" className="input-base" value={filters.date} onChange={(event) => setFilters((state) => ({ ...state, date: event.target.value }))} />
+          <select className="input-base" value={filters.service} onChange={(event) => setFilters((state) => ({ ...state, service: event.target.value }))}>
+            <option value="">All services</option>
+            {services.map((service) => (
+              <option key={service.title} value={service.title}>
+                {service.title}
+              </option>
+            ))}
+          </select>
+          <select className="input-base" value={filters.preset} onChange={(event) => setFilters((state) => ({ ...state, preset: event.target.value }))}>
+            {presetOptions.map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <input type="date" className="input-base" value={filters.dateFrom} onChange={(event) => setFilters((state) => ({ ...state, dateFrom: event.target.value }))} />
+          <input type="date" className="input-base" value={filters.dateTo} onChange={(event) => setFilters((state) => ({ ...state, dateTo: event.target.value }))} />
         </div>
       ) : null}
 
@@ -369,90 +483,69 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
             <LoaderCircle className="animate-spin text-brand-primary" size={28} />
           </div>
         ) : visibleAppointments.length ? (
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-left text-sm">
-              <thead className="bg-slate-50 text-brand-light">
-                <tr>
-                  {['Patient Name', 'Phone', 'Service', 'Preferred Date', 'Preferred Time', 'Source', 'Status', 'Action'].map((head) => (
-                    <th key={head} className="px-5 py-4 font-semibold">
-                      {head}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {visibleAppointments.map((appointment) => (
-                  <tr key={appointment.id} className="border-t border-brand-border align-top">
-                    <td className="px-5 py-4">
-                      <p className="font-semibold text-brand-dark">{appointment.fullName}</p>
-                      {appointment.complaint ? <p className="mt-1 text-xs text-brand-light">{appointment.complaint}</p> : null}
-                    </td>
-                    <td className="px-5 py-4 text-brand-light">
-                      <div>{appointment.phone}</div>
-                      {appointment.email ? <div className="mt-1 text-xs">{appointment.email}</div> : null}
-                    </td>
-                    <td className="px-5 py-4 text-brand-light">{appointment.service}</td>
-                    <td className="px-5 py-4 text-brand-light">{formatDate(appointment.preferredDate)}</td>
-                    <td className="px-5 py-4 text-brand-light">{appointment.preferredTime}</td>
-                    <td className="px-5 py-4 text-brand-light">{toTitleCase(appointment.source || 'ONLINE')}</td>
-                    <td className="px-5 py-4">
-                      <span className={`rounded-full px-3 py-1 text-xs font-semibold ${statusStyles[appointment.status]}`}>
-                        {toTitleCase(appointment.status)}
-                      </span>
-                    </td>
-                    <td className="px-5 py-4">
-                      <div className="flex flex-wrap gap-2">
-                        <button type="button" onClick={() => handleAccept(appointment)} className="rounded-full bg-blue-100 p-2 text-blue-700" title="Accept">
-                          <Check size={16} />
-                        </button>
-                        <button type="button" onClick={() => handleReject(appointment)} className="rounded-full bg-red-100 p-2 text-red-700" title="Reject">
-                          <CircleX size={16} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setRescheduleAppointment(appointment);
-                            setRescheduleMode('manual');
-                            setRescheduleForm({
-                              rescheduledDate: appointment.preferredDate.slice(0, 10),
-                              rescheduledTime: appointment.preferredTime,
-                              adminNote: appointment.adminNote || '',
-                              slotId: '',
-                            });
-                          }}
-                          className="rounded-full bg-purple-100 p-2 text-purple-700"
-                          title="Reschedule"
-                        >
-                          <RotateCcw size={16} />
-                        </button>
-                        <button type="button" onClick={() => handleComplete(appointment)} className="rounded-full bg-emerald-100 p-2 text-emerald-700" title="Complete">
-                          <Check size={16} />
-                        </button>
-                        <a
-                          href={buildWhatsAppLink(
-                            appointment.phone,
-                            `Hello ${appointment.fullName}, this is ${clinicInfo.name}. We are reaching out regarding your appointment request.`
-                          )}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="rounded-full bg-green-100 p-2 text-green-700"
-                          title="WhatsApp patient"
-                        >
-                          <MessageCircle size={16} />
-                        </a>
-                        <a href={`tel:${appointment.phone}`} className="rounded-full bg-slate-100 p-2 text-slate-700" title="Call patient">
-                          <Phone size={16} />
-                        </a>
-                        <button type="button" onClick={() => handleDelete(appointment)} className="rounded-full bg-slate-100 p-2 text-slate-700" title="Delete appointment">
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
-                    </td>
+          <>
+            <div className="hidden overflow-x-auto lg:block">
+              <table className="min-w-full text-left text-sm">
+                <thead className="bg-slate-50 text-brand-light">
+                  <tr>
+                    {['Patient', 'Service', 'Schedule', 'Source', 'Status', 'Actions'].map((head) => (
+                      <th key={head} className="px-5 py-4 font-semibold">
+                        {head}
+                      </th>
+                    ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {visibleAppointments.map((appointment) => (
+                    <tr key={appointment.id} className={`border-t border-brand-border align-top ${appointmentRowStyles[appointment.status] || ''}`}>
+                      <td className="px-5 py-4">
+                        <button type="button" onClick={() => setDetailTarget({ appointmentId: appointment.id, patientId: appointment.patientId })} className="text-left">
+                          <p className="font-semibold text-brand-dark">{appointment.fullName}</p>
+                          <p className="mt-1 text-sm text-brand-light">{appointment.phone}</p>
+                          {appointment.complaint ? <p className="mt-2 text-xs text-brand-light">{appointment.complaint}</p> : null}
+                        </button>
+                      </td>
+                      <td className="px-5 py-4 text-brand-light">{appointment.service}</td>
+                      <td className="px-5 py-4 text-brand-light">
+                        <div>{formatDate(appointment.preferredDate)}</div>
+                        <div className="mt-1 text-xs">{appointment.preferredTime}</div>
+                      </td>
+                      <td className="px-5 py-4 text-brand-light">{toTitleCase(appointment.source || 'ONLINE')}</td>
+                      <td className="px-5 py-4">
+                        <span className={`rounded-full px-3 py-1 text-xs font-semibold ${statusStyles[appointment.status]}`}>{toTitleCase(appointment.status)}</span>
+                      </td>
+                      <td className="px-5 py-4">{renderActions(appointment)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="grid gap-4 p-4 lg:hidden">
+              {visibleAppointments.map((appointment) => (
+                <article key={appointment.id} className={`rounded-[24px] border border-brand-border p-4 shadow-sm ${appointmentRowStyles[appointment.status] || ''}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <button type="button" onClick={() => setDetailTarget({ appointmentId: appointment.id, patientId: appointment.patientId })} className="text-left">
+                        <p className="font-semibold text-brand-dark">{appointment.fullName}</p>
+                        <p className="mt-1 text-sm text-brand-light">{appointment.phone}</p>
+                      </button>
+                    </div>
+                    <span className={`rounded-full px-3 py-1 text-xs font-semibold ${statusStyles[appointment.status]}`}>{toTitleCase(appointment.status)}</span>
+                  </div>
+                  <div className="mt-3 grid gap-2 text-sm text-brand-light">
+                    <p>{appointment.service}</p>
+                    <p>
+                      {formatDate(appointment.preferredDate)} • {appointment.preferredTime}
+                    </p>
+                    <p>{toTitleCase(appointment.source || 'ONLINE')}</p>
+                    {appointment.complaint ? <p>{appointment.complaint}</p> : null}
+                  </div>
+                  <div className="mt-4">{renderActions(appointment)}</div>
+                </article>
+              ))}
+            </div>
+          </>
         ) : (
           <div className="flex min-h-[240px] items-center justify-center px-6 text-center text-brand-light">
             No appointments found for the selected view.
@@ -460,7 +553,7 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
         )}
       </div>
 
-      {pagination.totalPages > 1 && mode !== 'today' && mode !== 'pending' ? (
+      {pagination.totalPages > 1 && mode !== 'pending' ? (
         <div className="flex items-center justify-between rounded-[24px] bg-white px-5 py-4 shadow-soft">
           <p className="text-sm text-brand-light">
             Page {pagination.page} of {pagination.totalPages}
@@ -469,12 +562,7 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
             <button type="button" disabled={pagination.page <= 1} onClick={() => fetchAppointments(pagination.page - 1)} className="btn-secondary disabled:cursor-not-allowed disabled:opacity-50">
               Previous
             </button>
-            <button
-              type="button"
-              disabled={pagination.page >= pagination.totalPages}
-              onClick={() => fetchAppointments(pagination.page + 1)}
-              className="btn-secondary disabled:cursor-not-allowed disabled:opacity-50"
-            >
+            <button type="button" disabled={pagination.page >= pagination.totalPages} onClick={() => fetchAppointments(pagination.page + 1)} className="btn-secondary disabled:cursor-not-allowed disabled:opacity-50">
               Next
             </button>
           </div>
@@ -490,57 +578,19 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
                 type="date"
                 className="input-base"
                 value={rescheduleForm.rescheduledDate}
-                onChange={(event) =>
-                  setRescheduleForm((state) => ({
-                    ...state,
-                    rescheduledDate: event.target.value,
-                    ...(rescheduleMode === 'slot' ? { slotId: '', rescheduledTime: '' } : {}),
-                  }))
-                }
+                onChange={(event) => setRescheduleForm((state) => ({ ...state, rescheduledDate: event.target.value, ...(rescheduleMode === 'slot' ? { slotId: '', rescheduledTime: '' } : {}) }))}
               />
               <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRescheduleMode('slot');
-                    setRescheduleForm((state) => ({ ...state, slotId: '', rescheduledTime: '' }));
-                  }}
-                  className={`rounded-2xl border px-4 py-3 text-sm font-semibold transition ${
-                    rescheduleMode === 'slot'
-                      ? 'border-brand-primary bg-blue-50 text-brand-primary'
-                      : 'border-brand-border bg-white text-brand-dark'
-                  }`}
-                >
+                <button type="button" onClick={() => { setRescheduleMode('slot'); setRescheduleForm((state) => ({ ...state, slotId: '', rescheduledTime: '' })); }} className={`rounded-2xl border px-4 py-3 text-sm font-semibold transition ${rescheduleMode === 'slot' ? 'border-brand-primary bg-blue-50 text-brand-primary' : 'border-brand-border bg-white text-brand-dark'}`}>
                   Live Slot
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRescheduleMode('manual');
-                    setRescheduleForm((state) => ({ ...state, slotId: '' }));
-                  }}
-                  className={`rounded-2xl border px-4 py-3 text-sm font-semibold transition ${
-                    rescheduleMode === 'manual'
-                      ? 'border-brand-primary bg-blue-50 text-brand-primary'
-                      : 'border-brand-border bg-white text-brand-dark'
-                  }`}
-                >
+                <button type="button" onClick={() => { setRescheduleMode('manual'); setRescheduleForm((state) => ({ ...state, slotId: '' })); }} className={`rounded-2xl border px-4 py-3 text-sm font-semibold transition ${rescheduleMode === 'manual' ? 'border-brand-primary bg-blue-50 text-brand-primary' : 'border-brand-border bg-white text-brand-dark'}`}>
                   Manual Time
                 </button>
               </div>
 
               {rescheduleMode === 'slot' ? (
-                <select
-                  className="input-base"
-                  value={rescheduleForm.slotId}
-                  onChange={(event) =>
-                    setRescheduleForm((state) => ({
-                      ...state,
-                      slotId: event.target.value,
-                    }))
-                  }
-                  disabled={!rescheduleForm.rescheduledDate || rescheduleSlotsLoading}
-                >
+                <select className="input-base" value={rescheduleForm.slotId} onChange={(event) => setRescheduleForm((state) => ({ ...state, slotId: event.target.value }))} disabled={!rescheduleForm.rescheduledDate || rescheduleSlotsLoading}>
                   <option value="">{rescheduleSlotsLoading ? 'Loading slots...' : 'Select live slot'}</option>
                   {rescheduleSlots.map((slot) => (
                     <option key={slot.id} value={slot.id}>
@@ -551,22 +601,11 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
               ) : (
                 <div className="relative">
                   <Clock3 className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
-                  <input
-                    type="time"
-                    className="input-base pl-11"
-                    value={rescheduleForm.rescheduledTime}
-                    onChange={(event) => setRescheduleForm((state) => ({ ...state, rescheduledTime: event.target.value }))}
-                  />
+                  <input type="time" className="input-base pl-11" value={rescheduleForm.rescheduledTime} onChange={(event) => setRescheduleForm((state) => ({ ...state, rescheduledTime: event.target.value }))} />
                 </div>
               )}
 
-              <textarea
-                rows="4"
-                className="input-base"
-                placeholder="Add note"
-                value={rescheduleForm.adminNote}
-                onChange={(event) => setRescheduleForm((state) => ({ ...state, adminNote: event.target.value }))}
-              />
+              <textarea rows="4" className="input-base" placeholder="Add note" value={rescheduleForm.adminNote} onChange={(event) => setRescheduleForm((state) => ({ ...state, adminNote: event.target.value }))} />
             </div>
             <div className="mt-6 flex gap-3">
               <button type="button" onClick={() => setRescheduleAppointment(null)} className="btn-secondary flex-1">
@@ -628,38 +667,14 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
               <div className="sm:col-span-1">
                 <label className="mb-2 block text-sm font-semibold text-brand-dark">Booking Method</label>
                 <div className="grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOfflineMode('slot');
-                      setValue('preferredTime', '');
-                    }}
-                    className={`rounded-2xl border px-4 py-3 text-sm font-semibold transition ${
-                      offlineMode === 'slot'
-                        ? 'border-brand-primary bg-blue-50 text-brand-primary'
-                        : 'border-brand-border bg-white text-brand-dark'
-                    }`}
-                  >
+                  <button type="button" onClick={() => { setOfflineMode('slot'); setValue('preferredTime', ''); }} className={`rounded-2xl border px-4 py-3 text-sm font-semibold transition ${offlineMode === 'slot' ? 'border-brand-primary bg-blue-50 text-brand-primary' : 'border-brand-border bg-white text-brand-dark'}`}>
                     Live Slot
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOfflineMode('manual');
-                      setValue('slotId', '');
-                      setValue('preferredTime', '');
-                    }}
-                    className={`rounded-2xl border px-4 py-3 text-sm font-semibold transition ${
-                      offlineMode === 'manual'
-                        ? 'border-brand-primary bg-blue-50 text-brand-primary'
-                        : 'border-brand-border bg-white text-brand-dark'
-                    }`}
-                  >
+                  <button type="button" onClick={() => { setOfflineMode('manual'); setValue('slotId', ''); setValue('preferredTime', ''); }} className={`rounded-2xl border px-4 py-3 text-sm font-semibold transition ${offlineMode === 'manual' ? 'border-brand-primary bg-blue-50 text-brand-primary' : 'border-brand-border bg-white text-brand-dark'}`}>
                     Manual Time
                   </button>
                 </div>
               </div>
-
               {offlineMode === 'slot' ? (
                 <div className="sm:col-span-2">
                   <label className="mb-2 block text-sm font-semibold text-brand-dark">Slot</label>
@@ -682,7 +697,6 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
                   </div>
                 </div>
               )}
-
               <div className="sm:col-span-2">
                 <label className="mb-2 block text-sm font-semibold text-brand-dark">Complaint</label>
                 <textarea rows="4" className="input-base" {...register('complaint')} />
@@ -697,6 +711,8 @@ const AppointmentsPage = ({ mode = 'all', fixedStatus = '' }) => {
           </div>
         </div>
       ) : null}
+
+      {detailTarget ? <PatientDetailDrawer appointmentId={detailTarget.appointmentId} patientId={detailTarget.patientId} onClose={() => setDetailTarget(null)} onUpdated={() => fetchAppointments(pagination.page)} /> : null}
     </div>
   );
 };

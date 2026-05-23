@@ -5,6 +5,7 @@ import { sendEmail, sendWhatsAppMessage } from '../services/notificationService.
 import { formatDateString, normalizeSlotDate } from '../utils/date.js';
 import { getAvailabilityBlocksForDate, isSlotBlockedByHoliday } from '../services/holidayService.js';
 import { upsertPatientFromAppointment } from '../services/patientService.js';
+import { logAppointmentActivity } from '../services/appointmentActivityService.js';
 
 const { AppointmentStatus } = prismaPkg;
 
@@ -134,6 +135,13 @@ export const createAppointment = async (req, res) => {
       slot: true,
       patient: true,
     },
+  });
+
+  await logAppointmentActivity({
+    appointmentId: appointment.id,
+    action: 'CREATED_ONLINE',
+    label: 'Appointment requested',
+    message: `Online booking request received for ${formatDateString(appointment.preferredDate)} at ${appointment.preferredTime}.`,
   });
 
   const clinicMessage = [

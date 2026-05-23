@@ -8,6 +8,7 @@ export const upsertPatientFromAppointment = async ({ fullName, phone, email, age
       email: email || undefined,
       age: age || undefined,
       notes: notes || undefined,
+      sessionNotes: notes || undefined,
       lastVisitAt: new Date(),
     },
     create: {
@@ -16,6 +17,7 @@ export const upsertPatientFromAppointment = async ({ fullName, phone, email, age
       email: email || null,
       age: age || null,
       notes: notes || null,
+      sessionNotes: notes || null,
       lastVisitAt: new Date(),
     },
   });

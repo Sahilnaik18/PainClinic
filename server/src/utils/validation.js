@@ -51,10 +51,15 @@ export const slotSchema = z.object({
 
 export const appointmentQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
-  pageSize: z.coerce.number().int().min(1).max(100).default(10),
+  pageSize: z.coerce.number().int().min(1).max(200).default(10),
   status: optionalText,
   date: optionalText,
   search: optionalText,
+  phone: optionalText,
+  service: optionalText,
+  preset: optionalText,
+  dateFrom: optionalText,
+  dateTo: optionalText,
   source: z.preprocess((value) => (value === '' ? undefined : value), z.enum(['ONLINE', 'OFFLINE']).optional()),
 });
 
@@ -94,6 +99,20 @@ export const holidaySchema = z
 
 export const patientQuerySchema = z.object({
   search: optionalText,
+});
+
+export const patientNotesSchema = z.object({
+  notes: z.string().optional().or(z.literal('')),
+  diagnosisNotes: z.string().optional().or(z.literal('')),
+  painAreas: z.array(z.string()).default([]),
+  treatmentPlan: z.string().optional().or(z.literal('')),
+  sessionNotes: z.string().optional().or(z.literal('')),
+  precautions: z.string().optional().or(z.literal('')),
+});
+
+export const appointmentMoveSchema = z.object({
+  targetDate: z.string().min(1, 'New date is required'),
+  targetTime: z.string().min(1, 'New time is required'),
 });
 
 const recurringBreakSchema = z.object({

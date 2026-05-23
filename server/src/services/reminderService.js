@@ -2,6 +2,7 @@ import { prisma } from '../utils/prisma.js';
 import { sendEmail, sendWhatsAppMessage } from './notificationService.js';
 import { formatDateString, startOfDay, endOfDay } from '../utils/date.js';
 import { logAudit } from './auditService.js';
+import { logAppointmentActivity } from './appointmentActivityService.js';
 
 export const runDueReminders = async (userId) => {
   const tomorrow = new Date();
@@ -45,6 +46,13 @@ export const runDueReminders = async (userId) => {
     await prisma.appointment.update({
       where: { id: appointment.id },
       data: { reminderSentAt: new Date() },
+    });
+    await logAppointmentActivity({
+      appointmentId: appointment.id,
+      userId,
+      action: 'REMINDER_SENT',
+      label: 'Reminder sent',
+      message: `Appointment reminder sent for ${formatDateString(appointment.preferredDate)} at ${appointment.preferredTime}.`,
     });
     appointmentReminders += 1;
   }

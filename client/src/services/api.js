@@ -35,6 +35,7 @@ export const appointmentApi = {
 export const adminApi = {
   getStats: () => api.get('/admin/stats'),
   getAppointments: (params) => api.get('/admin/appointments', { params }),
+  getAppointmentById: (id) => api.get(`/admin/appointments/${id}`),
   getTodayAppointments: () => api.get('/admin/appointments/today'),
   getPendingAppointments: () => api.get('/admin/appointments/pending'),
   getCalendarAppointments: (params) => api.get('/admin/appointments/calendar', { params }),
@@ -42,6 +43,7 @@ export const adminApi = {
   acceptAppointment: (id) => api.patch(`/admin/appointments/${id}/accept`),
   rejectAppointment: (id, payload) => api.patch(`/admin/appointments/${id}/reject`, payload),
   rescheduleAppointment: (id, payload) => api.patch(`/admin/appointments/${id}/reschedule`, payload),
+  moveAppointment: (id, payload) => api.patch(`/admin/appointments/${id}/move`, payload),
   completeAppointment: (id) => api.patch(`/admin/appointments/${id}/complete`),
   deleteAppointment: (id) => api.delete(`/admin/appointments/${id}`),
   getSlots: (params) => api.get('/admin/slots', { params }),
@@ -60,6 +62,7 @@ export const adminApi = {
   runReminders: () => api.post('/admin/reminders/run'),
   getSettings: () => api.get('/admin/settings'),
   updateSettings: (payload) => api.put('/admin/settings', payload),
+  updatePatientNotes: (id, payload) => api.patch(`/admin/patients/${id}`, payload),
 };
 
 export const buildWhatsAppLink = (phone, text) =>
